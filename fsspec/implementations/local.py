@@ -6,6 +6,7 @@ import os.path as osp
 import shutil
 import stat
 import tempfile
+from collections import deque
 from functools import lru_cache
 
 from fsspec.compression import compr
@@ -416,9 +417,14 @@ class LocalFileOpener(io.IOBase):
                 os.close(i)  # we want normal open and normal buffered file
                 self.temp = name
                 try:
-                    if "a" in self.mode and os.path.exists(self.path):
-                        shutil.copy2(self.path, name)
-                        self._original_mode = stat.S_IMODE(os.stat(name).st_mode)
+                    if "a" in self.mode:
+                        previous = self._previous_transaction_write()
+                        if previous is not None:
+                            shutil.copyfile(previous.temp, name)
+                            self._original_mode = previous._original_mode
+                        elif os.path.exists(self.path):
+                            shutil.copy2(self.path, name)
+                            self._original_mode = stat.S_IMODE(os.stat(name).st_mode)
                     self.f = open(name, mode=self.mode)
                 except BaseException:
                     os.remove(name)
@@ -427,6 +433,19 @@ class LocalFileOpener(io.IOBase):
                 self.size = self.f.seek(0, 2)
                 self.f.seek(0)
                 self.f.size = self.size
+
+    def _previous_transaction_write(self):
+        transaction = self.fs._transaction if self.fs is not None else None
+        # Distributed transactions keep their files on a worker actor.
+        if transaction is not None and isinstance(transaction.files, deque):
+            for previous in reversed(transaction.files):
+                if previous.path == self.path and hasattr(previous, "temp"):
+                    if not previous.closed:
+                        raise ValueError(
+                            "Close the previous transaction file before appending"
+                        )
+                    return previous
+        return None
 
     def _fetch_range(self, start, end):
         # probably only used by cached FS

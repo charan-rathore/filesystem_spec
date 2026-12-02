@@ -1270,6 +1270,34 @@ def test_transaction_append(tmp_path, mode, existing, rollback):
     assert not Path(temp).exists()
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("rollback", [False, True])
+def test_transaction_append_twice(tmp_path, existing, rollback):
+    path = tmp_path / "append.txt"
+    original = b"old" if existing else b""
+    if existing:
+        path.write_bytes(original)
+        path.chmod(0o600)
+    fs = LocalFileSystem(skip_instance_cache=True)
+
+    with pytest.raises(RuntimeError, match="abort") if rollback else nullcontext():
+        with fs.transaction:
+            for data in (b"first", b"second"):
+                with fs.open(path, "ab") as stream:
+                    stream.write(data)
+            assert path.exists() == existing
+            if existing:
+                assert path.read_bytes() == original
+            if rollback:
+                raise RuntimeError("abort")
+
+    assert path.exists() == (existing or not rollback)
+    if path.exists():
+        assert path.read_bytes() == original + (b"" if rollback else b"firstsecond")
+        if existing and not WIN:
+            assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_transaction_append_open_failure_cleans_temp(tmp_path, monkeypatch):
     staging = tmp_path / "staging"
     staging.mkdir()
